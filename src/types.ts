@@ -86,7 +86,7 @@ export type AiSettings = {
   isActive?: boolean;
   apiKeyConfigured: boolean;
   secureStorageAvailable: boolean;
-  capabilities?: Record<string, unknown>;
+  capabilities?: AiCapabilities;
 };
 
 export type AiSettingsInput = {
@@ -99,6 +99,24 @@ export type AiSettingsInput = {
   timeoutMs?: number;
   isActive?: boolean;
   clearApiKey?: boolean;
+  capabilities?: AiCapabilities;
+};
+
+export type MediaCapability = {
+  enabled?: boolean;
+  model?: string;
+  baseUrl?: string;
+  protocol?: string;
+  timeoutMs?: number;
+};
+
+export type AiCapabilities = {
+  media?: {
+    image?: MediaCapability;
+    audio?: MediaCapability;
+    video?: MediaCapability;
+  };
+  [key: string]: unknown;
 };
 
 export type AiCallResult = {
@@ -113,10 +131,10 @@ export type AiChatMessage = { role: "user" | "assistant"; content: string };
 
 export type AiStreamEvent = {
   requestId: string;
-  type: "start" | "phase" | "text_delta" | "tool_call" | "tool_result" | "usage" | "done" | "error";
+  type: "start" | "phase" | "text_delta" | "tool_call" | "tool_result" | "usage" | "done" | "error" | "action_plan" | "action_error" | "action";
   logId?: string;
   createdAt?: string;
-  phase?: "planning" | "tool_execution" | "answering" | "completed";
+  phase?: "planning" | "tool_execution" | "action_planning" | "answering" | "completed" | string;
   message?: string;
   delta?: string;
   tool?: string;
@@ -126,6 +144,67 @@ export type AiStreamEvent = {
   model?: string;
   latencyMs?: number;
   error?: string;
+  plan?: ActionPlan;
+};
+
+export type ActionStatus =
+  | "pending"
+  | "confirmed"
+  | "staging"
+  | "executing"
+  | "completed"
+  | "partial"
+  | "failed"
+  | "rolled_back"
+  | "expired"
+  | "cancelled";
+
+export type ActionOperation = {
+  id: string;
+  type: "create_directory" | "write_text" | "write_base64" | "create_docx" | "create_pdf" | "create_zip" | "generate_media" | "trash";
+  target: string;
+  description?: string;
+  risk: "medium" | "high";
+  size: number;
+  sha256?: string;
+  mimeType?: string;
+  mediaModel?: string;
+  pe?: { machine: number; architecture: string };
+  diff?: { kind: string; preview: string; truncated: boolean };
+  previewUrl?: string;
+  before: { exists: boolean; kind?: string; size?: number; modifiedMs?: number; sha256?: string };
+  status: string;
+};
+
+export type ActionPlan = {
+  id: string;
+  confirmationToken?: string;
+  conversationId?: string | null;
+  requestId?: string | null;
+  status: ActionStatus;
+  summary: string;
+  operations: ActionOperation[];
+  totalBytes: number;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  confirmedAt?: string;
+  result?: {
+    error?: string;
+    completed?: Array<Record<string, unknown>>;
+    rolledBackAt?: string;
+  };
+};
+
+export type ActionProgressEvent = {
+  type: string;
+  id?: string;
+  planId?: string;
+  target?: string;
+  status?: string;
+  createdAt: string;
+  operations?: ActionOperation[];
+  plan?: ActionPlan;
 };
 
 export type AiStoredMessage = {
@@ -207,14 +286,25 @@ export type PcApi = {
   searchFiles: (input: { query: string; limit?: number }) => Promise<ScanFile[]>;
   onScanProgress: (listener: (event: ScanProgress) => void) => () => void;
   openLocation: (path: string) => Promise<boolean>;
-  trashItem: (path: string) => Promise<boolean>;
-  prepareAction: (input: { action: "trash"; target: string }) => Promise<{ token: string; target: string; expiresAt: number }>;
-  confirmAction: (token: string) => Promise<boolean>;
+  readExplicitFile: (input: { path: string; question: string }) => Promise<Record<string, unknown>>;
+  createActionPlan: (input: {
+    conversationId?: string;
+    requestId?: string;
+    summary: string;
+    operations: Array<Record<string, unknown>>;
+  }) => Promise<ActionPlan>;
+  getActionPlan: (id: string) => Promise<ActionPlan | null>;
+  listActionPlans: (conversationId: string, limit?: number) => Promise<ActionPlan[]>;
+  confirmActionPlan: (id: string, confirmationToken: string) => Promise<ActionPlan>;
+  cancelActionPlan: (id: string) => Promise<ActionPlan>;
+  rollbackActionPlan: (id: string) => Promise<ActionPlan>;
+  onActionProgress: (listener: (event: ActionProgressEvent) => void) => () => void;
   getCleanupCandidates: () => Promise<CleanupCandidate[]>;
   getProviderDefinitions: () => Promise<Record<AiProvider, { label: string; model: string; baseUrl: string; protocol: string }>>;
   listProviderProfiles: () => Promise<AiSettings[]>;
   saveProviderProfile: (profile: AiSettingsInput) => Promise<AiSettings>;
   testProviderProfile: (profile: AiSettingsInput) => Promise<AiCallResult>;
+  testMediaProvider: (profile: AiSettingsInput, mediaType: "image" | "audio" | "video") => Promise<{ ok: boolean; mediaType: string; model: string; bytes: number; mimeType: string }>;
   setActiveProvider: (id: string) => Promise<AiSettings>;
   deleteProviderProfile: (id: string) => Promise<boolean>;
   getAiSettings: () => Promise<AiSettings>;

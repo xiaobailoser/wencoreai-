@@ -133,6 +133,21 @@ class AppDatabase {
         details_json TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS action_plans (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT,
+        request_id TEXT,
+        status TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        plan_json TEXT NOT NULL,
+        result_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        confirmed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS action_plans_conversation
+        ON action_plans(conversation_id, created_at DESC);
     `);
   }
 
@@ -535,6 +550,73 @@ class AppDatabase {
       record.id, record.action, record.target, record.status,
       JSON.stringify(record.details || {}), new Date().toISOString(),
     );
+  }
+
+  saveActionPlan(plan) {
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO action_plans(
+        id, conversation_id, request_id, status, summary, plan_json,
+        result_json, created_at, updated_at, expires_at, confirmed_at
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status=excluded.status,
+        summary=excluded.summary,
+        plan_json=excluded.plan_json,
+        result_json=excluded.result_json,
+        updated_at=excluded.updated_at,
+        expires_at=excluded.expires_at,
+        confirmed_at=excluded.confirmed_at
+    `).run(
+      plan.id,
+      plan.conversationId || null,
+      plan.requestId || null,
+      plan.status,
+      plan.summary || "",
+      JSON.stringify(plan),
+      JSON.stringify(plan.result || {}),
+      plan.createdAt || now,
+      now,
+      plan.expiresAt,
+      plan.confirmedAt || null,
+    );
+    return this.getActionPlan(plan.id);
+  }
+
+  getActionPlan(planId) {
+    const row = this.db.prepare(`
+      SELECT plan_json AS planJson, result_json AS resultJson
+      FROM action_plans WHERE id = ?
+    `).get(planId);
+    if (!row) return null;
+    const plan = this.parseJson(row.planJson, null);
+    return plan ? { ...plan, result: this.parseJson(row.resultJson, plan.result || {}) } : null;
+  }
+
+  listActionPlans(conversationId, limit = 50) {
+    return this.db.prepare(`
+      SELECT plan_json AS planJson, result_json AS resultJson
+      FROM action_plans
+      WHERE conversation_id = ?
+      ORDER BY created_at DESC LIMIT ?
+    `).all(conversationId, Math.max(1, Math.min(Number(limit) || 50, 200)))
+      .map((row) => {
+        const plan = this.parseJson(row.planJson, null);
+        return plan ? { ...plan, result: this.parseJson(row.resultJson, plan.result || {}) } : null;
+      })
+      .filter(Boolean);
+  }
+
+  listPendingActionPlans() {
+    return this.db.prepare(`
+      SELECT plan_json AS planJson, result_json AS resultJson
+      FROM action_plans
+      WHERE status = 'pending'
+      ORDER BY created_at ASC
+    `).all().map((row) => {
+      const plan = this.parseJson(row.planJson, null);
+      return plan ? { ...plan, result: this.parseJson(row.resultJson, plan.result || {}) } : null;
+    }).filter(Boolean);
   }
 
   parseJson(value, fallback) {

@@ -48,6 +48,8 @@ import {
   Treemap,
 } from "recharts";
 import type {
+  ActionPlan,
+  ActionProgressEvent,
   AiCallResult,
   AiConversation,
   AiExecutionLog,
@@ -90,6 +92,7 @@ const toolLabels: Record<string, string> = {
   get_scan_freshness: "检查最新扫描",
   search_large_files: "查询大文件",
   get_directory_children: "查询目录占用",
+  read_explicit_file: "读取明确指定的文件",
   scan_path: "扫描指定路径",
   get_cleanup_candidates: "分析清理候选",
   get_software_inventory: "读取软件清单",
@@ -101,6 +104,7 @@ const toolLabels: Record<string, string> = {
 };
 
 const navItems: { id: Page; label: string; icon: typeof Home }[] = [
+  { id: "assistant", label: "wencoreAI", icon: Bot },
   { id: "dashboard", label: "首页", icon: Home },
   { id: "storage", label: "存储分析", icon: HardDrive },
   { id: "cleanup", label: "AI 清理", icon: Sparkles },
@@ -108,7 +112,6 @@ const navItems: { id: Page; label: string; icon: typeof Home }[] = [
   { id: "startup", label: "启动优化", icon: Rocket },
   { id: "games", label: "游戏中心", icon: Gamepad2 },
   { id: "monitor", label: "性能监控", icon: Activity },
-  { id: "assistant", label: "AI 助手", icon: Bot },
   { id: "settings", label: "设置", icon: Settings },
 ];
 
@@ -181,6 +184,42 @@ const formatBytes = (value = 0) => {
   return `${(value / 1024 ** index).toFixed(index >= 3 ? 1 : 0)} ${units[index]}`;
 };
 
+const extractLocalPaths = (text: string) => {
+  const found = new Set<string>();
+  for (const match of text.matchAll(/`([^`\r\n]+)`/g)) {
+    const candidate = match[1].trim();
+    if (/^[a-zA-Z]:\\/.test(candidate) || /^\/(?:Users|home|tmp|mnt|media|Volumes)\//.test(candidate)) found.add(candidate);
+  }
+  for (const match of text.matchAll(/[a-zA-Z]:\\[^\s`<>"|?*]+|\/(?:Users|home|tmp|mnt|media|Volumes)\/[^\s`<>]+/g)) {
+    found.add(match[0].replace(/[),.;，。；）]+$/, ""));
+  }
+  return [...found].slice(0, 20);
+};
+
+async function openLocalPath(localPath: string) {
+  if (!window.pcApi) return;
+  try {
+    await window.pcApi.openLocation(localPath);
+  } catch (error) {
+    window.alert(error instanceof Error ? error.message : "路径不存在或无法打开");
+  }
+}
+
+function LocalPathButtons({ text }: { text: string }) {
+  const paths = useMemo(() => extractLocalPaths(text), [text]);
+  if (!paths.length) return null;
+  return (
+    <div className="local-path-buttons">
+      {paths.map((localPath) => (
+        <button key={localPath} title={localPath} onClick={() => void openLocalPath(localPath)}>
+          <FolderOpen size={13} />
+          <span>{localPath}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const formatVolumeLabel = (name: string) => {
   const windowsDrive = name.match(/^([a-z]):/i)?.[1]?.toUpperCase();
   if (windowsDrive) return `${windowsDrive} 盘`;
@@ -189,7 +228,7 @@ const formatVolumeLabel = (name: string) => {
 };
 
 function App() {
-  const [page, setPage] = useState<Page>("dashboard");
+  const [page, setPage] = useState<Page>("assistant");
   const [system, setSystem] = useState<SystemOverview>(mockSystem);
   const [scan, setScan] = useState<ScanResult>(mockScan);
   const [performance, setPerformance] = useState<PerformanceSample | null>(null);
@@ -292,8 +331,11 @@ function App() {
       return;
     }
     try {
-      const prepared = await window.pcApi.prepareAction({ action: "trash", target: deleteTarget.path });
-      await window.pcApi.confirmAction(prepared.token);
+      const plan = await window.pcApi.createActionPlan({
+        summary: `将 ${deleteTarget.name} 移入回收站`,
+        operations: [{ type: "trash", target: deleteTarget.path, description: deleteTarget.reason }],
+      });
+      await window.pcApi.confirmActionPlan(plan.id, plan.confirmationToken || "");
       setScan((current) => ({
         ...current,
         topFiles: current.topFiles.filter((file) => file.path !== deleteTarget.path),
@@ -331,7 +373,7 @@ function App() {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark"><Sparkles size={20} /></div>
-          <div><strong>WenCore 智能管家</strong><span>PC Intelligence</span></div>
+          <div><strong>wencoreAI</strong><span>PC Intelligence</span></div>
         </div>
         <nav>
           {navItems.map((item) => (
@@ -811,6 +853,7 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
   const [conversations, setConversations] = useState<AiConversation[]>([]);
   const [conversationId, setConversationId] = useState("");
   const [logs, setLogs] = useState<AiExecutionLog[]>([]);
+  const [plans, setPlans] = useState<ActionPlan[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [loadingConversation, setLoadingConversation] = useState(true);
   const [input, setInput] = useState("");
@@ -829,9 +872,10 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
   const loadConversation = async (id: string) => {
     if (!window.pcApi || sending) return;
     setLoadingConversation(true);
-    const [conversation, storedLogs] = await Promise.all([
+    const [conversation, storedLogs, storedPlans] = await Promise.all([
       window.pcApi.getConversation(id),
       window.pcApi.getConversationLogs(id, 800),
+      window.pcApi.listActionPlans(id, 50),
     ]);
     if (conversation) {
       conversationRef.current = conversation.id;
@@ -844,6 +888,7 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
         createdAt: message.createdAt,
       })));
       setLogs(storedLogs);
+      setPlans(storedPlans);
     }
     setLoadingConversation(false);
   };
@@ -855,6 +900,7 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
     setConversationId(conversation.id);
     setMessages([]);
     setLogs([]);
+    setPlans([]);
     setInput("");
     await refreshConversations();
     setLoadingConversation(false);
@@ -879,7 +925,7 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
       if (items[0]) await loadConversation(items[0].id);
       else await createNewConversation();
     })();
-    return window.pcApi?.onAiStreamEvent((event: AiStreamEvent) => {
+    const stopAiEvents = window.pcApi?.onAiStreamEvent((event: AiStreamEvent) => {
       if (event.requestId !== requestRef.current) return;
       if (event.type !== "text_delta") {
         const { requestId, type, phase, logId, createdAt, ...payload } = event;
@@ -922,6 +968,16 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
             : message,
         ));
       }
+      if (event.type === "action_plan" && event.plan) {
+        setPlans((current) => [event.plan!, ...current.filter((plan) => plan.id !== event.plan!.id)]);
+      }
+      if (event.type === "action_error") {
+        setMessages((current) => current.map((message) =>
+          message.id === event.requestId
+            ? { ...message, meta: `操作方案未创建：${event.error || "未知错误"}` }
+            : message,
+        ));
+      }
       if (event.type === "done") {
         setSending(false);
         void refreshConversations();
@@ -936,6 +992,26 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
         void refreshConversations();
       }
     });
+    const stopActionEvents = window.pcApi?.onActionProgress((event: ActionProgressEvent) => {
+      const planId = event.planId || event.id || event.plan?.id;
+      if (!planId) return;
+      setLogs((current) => [...current, {
+        id: `action_${planId}_${event.type}_${event.createdAt}`,
+        requestId: planId,
+        type: "action",
+        phase: event.type,
+        payload: event as unknown as Record<string, unknown>,
+        createdAt: event.createdAt,
+      }]);
+      void window.pcApi?.getActionPlan(planId).then((updated) => {
+        if (!updated || (updated.conversationId && updated.conversationId !== conversationRef.current)) return;
+        setPlans((current) => [updated, ...current.filter((plan) => plan.id !== updated.id)]);
+      });
+    });
+    return () => {
+      stopAiEvents?.();
+      stopActionEvents?.();
+    };
   }, []);
 
   const send = async (value = input) => {
@@ -982,6 +1058,22 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
     setSending(false);
   };
 
+  const executePlanAction = async (plan: ActionPlan, action: "confirm" | "cancel" | "rollback") => {
+    if (!window.pcApi) return;
+    try {
+      const updated = action === "confirm"
+        ? await window.pcApi.confirmActionPlan(plan.id, plan.confirmationToken || "")
+        : action === "cancel"
+          ? await window.pcApi.cancelActionPlan(plan.id)
+          : await window.pcApi.rollbackActionPlan(plan.id);
+      setPlans((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
+    } catch (error) {
+      const updated = await window.pcApi.getActionPlan(plan.id);
+      if (updated) setPlans((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
+      window.alert(error instanceof Error ? error.message : "操作失败");
+    }
+  };
+
   useEffect(() => {
     if (!initialPrompt || sending || !conversationId) return;
     void send(initialPrompt);
@@ -1003,6 +1095,7 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
     if (log.type === "start") return "开始 AI 请求";
     if (log.type === "usage") return "模型用量";
     if (log.type === "done") return "流式响应结束";
+    if (log.type === "action") return `文件执行：${log.phase || "状态更新"}`;
     if (log.type === "error") return "执行错误";
     return log.type;
   };
@@ -1033,7 +1126,7 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
       <section className="assistant-main glass-card">
         <div className="assistant-header">
           <div className="ai-orb"><Bot size={22} /></div>
-          <div><h2>WenCore AI 电脑顾问</h2><p>持久记忆 · 二阶段执行 · {service}</p></div>
+          <div><h2>wencoreAI 电脑顾问</h2><p>持久记忆 · 二阶段执行 · {service}</p></div>
           <div className="assistant-header-actions">
             <button title="删除当前对话" disabled={sending} onClick={() => void deleteCurrentConversation()}><Trash2 size={15} /></button>
             <button className={logsOpen ? "active" : ""} onClick={() => setLogsOpen((value) => !value)}><ScrollText size={15} />详细日志</button>
@@ -1057,11 +1150,77 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
                 {message.role === "ai"
                   ? <div className="markdown-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{message.text || (sending ? "正在分析..." : "")}</ReactMarkdown></div>
                   : <p>{message.text}</p>}
+                {message.role === "ai" && <LocalPathButtons text={message.text} />}
                 {message.meta && <small>{message.meta}</small>}
               </div>
             </div>
           ))}
         </div>
+        {plans.length > 0 && (
+          <div className="action-plan-list">
+            {plans.map((plan) => (
+              <article className={`action-plan-card ${plan.status}`} key={plan.id}>
+                <div className="action-plan-heading">
+                  <div>
+                    <span className="eyebrow">FILE ACTION PLAN</span>
+                    <h3>{plan.summary}</h3>
+                    <p>{plan.operations.length} 项 · {formatBytes(plan.totalBytes)} · 状态：{plan.status}</p>
+                  </div>
+                  <span className={`plan-status ${plan.status}`}>{plan.status}</span>
+                </div>
+                <div className="action-operation-list">
+                  {plan.operations.map((operation) => (
+                    <div className="action-operation" key={operation.id}>
+                      <div className="action-operation-icon">
+                        {operation.type === "trash" ? <Trash2 size={16} /> : <PackageOpen size={16} />}
+                      </div>
+                      <div>
+                        <strong>{operation.type.replace(/_/g, " ")}</strong>
+                        <button title={operation.target} onClick={() => void openLocalPath(operation.target)}>
+                          {operation.target}
+                        </button>
+                        <small>
+                          {formatBytes(operation.size)}
+                          {operation.sha256 ? ` · SHA-256 ${operation.sha256.slice(0, 16)}…` : ""}
+                          {operation.pe ? ` · PE ${operation.pe.architecture}` : ""}
+                          {operation.before.exists ? " · 将覆盖/删除现有项目" : " · 新建"}
+                        </small>
+                        {operation.description && <p>{operation.description}</p>}
+                        {operation.diff?.preview && (
+                          <details className="action-text-diff">
+                            <summary>查看文本差异{operation.diff.truncated ? "（已截断）" : ""}</summary>
+                            <pre>{operation.diff.preview}</pre>
+                          </details>
+                        )}
+                        {operation.previewUrl && operation.mimeType?.startsWith("image/") && (
+                          <img className="action-media-preview" src={operation.previewUrl} alt={operation.description || "生成图片预览"} />
+                        )}
+                        {operation.previewUrl && operation.mimeType?.startsWith("audio/") && (
+                          <audio className="action-media-player" controls src={operation.previewUrl} />
+                        )}
+                        {operation.previewUrl && operation.mimeType?.startsWith("video/") && (
+                          <video className="action-media-preview" controls src={operation.previewUrl} />
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {plan.result?.error && <div className="plan-error"><TriangleAlert size={14} />{plan.result.error}</div>}
+                <div className="action-plan-buttons">
+                  {plan.status === "pending" && (
+                    <>
+                      <button className="button secondary" onClick={() => void executePlanAction(plan, "cancel")}>取消方案</button>
+                      <button className="button primary" onClick={() => void executePlanAction(plan, "confirm")}><ShieldCheck size={15} />确认全部</button>
+                    </>
+                  )}
+                  {["completed", "partial", "failed"].includes(plan.status) && (
+                    <button className="button secondary" onClick={() => void executePlanAction(plan, "rollback")}>回滚可恢复项目</button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
         <div className="suggestion-row">{suggestions.map((item) => <button key={item} disabled={sending} onClick={() => void send(item)}>{item}</button>)}</div>
         <div className="chat-input">
           <input value={input} disabled={sending || loadingConversation} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => event.key === "Enter" && void send()} placeholder="询问电脑状态，也可以问普通问题..." />
@@ -1101,142 +1260,6 @@ function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNaviga
           </div>
         </aside>
       )}
-    </div>
-  );
-}
-
-function LegacyAssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNavigate }: {
-  system: SystemOverview;
-  scan: ScanResult;
-  initialPrompt: string;
-  onPromptConsumed: () => void;
-  onNavigate: (page: Page) => void;
-}) {
-  type ChatEntry = { id: string; role: "ai" | "user"; text: string; meta?: string; tools?: string[] };
-  const [messages, setMessages] = useState<ChatEntry[]>([
-    { id: "welcome", role: "ai", text: `## 你好\n\n我可以按需查询这台 **${system.hostname}** 的存储、配置、软件、启动项和硬件状态。与电脑无关的问题不会附带本机数据。` },
-  ]);
-  const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
-  const [service, setService] = useState("读取配置中");
-  const requestRef = useRef("");
-  const conversationRef = useRef(`conversation_${Date.now()}`);
-  const suggestions = ["为什么 C 盘满了？", "帮我规划释放 20GB", "我应该升级什么硬件？"];
-
-  useEffect(() => {
-    window.pcApi?.getAiSettings()
-      .then((settings) => setService(settings.provider === "local" ? "本地规则引擎" : `${settings.name || settings.provider} · ${settings.model}`))
-      .catch(() => setService("配置读取失败"));
-    return window.pcApi?.onAiStreamEvent((event: AiStreamEvent) => {
-      if (event.requestId !== requestRef.current) return;
-      if (event.type === "start") setService(`${event.provider} · ${event.model}`);
-      if (event.type === "text_delta" && event.delta) {
-        setMessages((current) => current.map((message) =>
-          message.id === event.requestId ? { ...message, text: message.text + event.delta } : message,
-        ));
-      }
-      if (event.type === "tool_call" && event.tool) {
-        const label = toolLabels[event.tool] || event.tool;
-        setMessages((current) => current.map((message) =>
-          message.id === event.requestId
-            ? { ...message, tools: [...(message.tools || []), `正在执行：${label}`] }
-            : message,
-        ));
-      }
-      if (event.type === "tool_result" && event.tool) {
-        const label = toolLabels[event.tool] || event.tool;
-        setMessages((current) => current.map((message) =>
-          message.id === event.requestId
-            ? { ...message, tools: [...(message.tools || []).filter((item) => !item.includes(label)), `已完成：${label}`] }
-            : message,
-        ));
-      }
-      if (event.type === "done") setSending(false);
-      if (event.type === "error") {
-        setMessages((current) => current.map((message) =>
-          message.id === event.requestId
-            ? { ...message, text: message.text || `调用失败：${event.error || "未知错误"}`, meta: "请到设置页测试连接" }
-            : message,
-        ));
-        setSending(false);
-      }
-    });
-  }, []);
-
-  const send = async (value = input) => {
-    const text = value.trim();
-    if (!text || sending) return;
-    const requestId = `ai_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-    requestRef.current = requestId;
-    const history = messages.slice(-14).map((message) => ({
-      role: message.role === "ai" ? "assistant" as const : "user" as const,
-      content: message.text,
-    }));
-    setMessages((current) => [
-      ...current,
-      { id: `user_${requestId}`, role: "user", text },
-      { id: requestId, role: "ai", text: "", tools: [] },
-    ]);
-    setInput("");
-    setSending(true);
-    try {
-      if (!window.pcApi) throw new Error("流式 AI 仅支持桌面应用");
-      await window.pcApi.startAiStream({
-        requestId,
-        conversationId: conversationRef.current,
-        messages: [...history, { role: "user", content: text }],
-      });
-    } catch (error) {
-      setMessages((current) => current.map((message) =>
-        message.id === requestId
-          ? { ...message, text: message.text || `调用失败：${error instanceof Error ? error.message : "未知错误"}` }
-          : message,
-      ));
-      setSending(false);
-    }
-  };
-
-  const stop = async () => {
-    if (requestRef.current) await window.pcApi?.cancelAiStream(requestRef.current);
-    setSending(false);
-  };
-
-  useEffect(() => {
-    if (!initialPrompt || sending) return;
-    void send(initialPrompt);
-    onPromptConsumed();
-  }, [initialPrompt]);
-
-  return (
-    <div className="assistant-layout">
-      <section className="assistant-main glass-card">
-        <div className="assistant-header"><div className="ai-orb"><Bot size={22} /></div><div><h2>WenCore AI 电脑顾问</h2><p>最小必要上下文 · {service}</p></div><span className="online-dot" /></div>
-        <div className="chat-stream">
-          {messages.map((message) => (
-            <div className={`chat-message ${message.role}`} key={message.id}>
-              {message.role === "ai" && <div className="chat-avatar">{sending && message.id === requestRef.current ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}</div>}
-              <div>
-                {message.tools?.length ? <div className="tool-activity">{message.tools.map((tool) => <span key={tool}><Database size={12} />{tool}</span>)}</div> : null}
-                {message.role === "ai"
-                  ? <div className="markdown-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{message.text || (sending ? "正在分析..." : "")}</ReactMarkdown></div>
-                  : <p>{message.text}</p>}
-                {message.meta && <small>{message.meta}</small>}
-              </div>
-            </div>
-          ))}
-        </div>
-        <div className="suggestion-row">{suggestions.map((item) => <button key={item} disabled={sending} onClick={() => void send(item)}>{item}</button>)}</div>
-        <div className="chat-input">
-          <input value={input} disabled={sending} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => event.key === "Enter" && void send()} placeholder="询问电脑状态，也可以问普通问题..." />
-          {sending
-            ? <button className="stop-button" onClick={() => void stop()}><X size={18} /></button>
-            : <button disabled={!input.trim()} onClick={() => void send()}><ArrowUpRight size={18} /></button>}
-        </div>
-      </section>
-      <aside className="assistant-context">
-        <article className="glass-card"><span className="eyebrow">LOCAL CONTEXT</span><h3>可按需查询</h3><div className="context-list"><span><Cpu size={17} />系统与硬件摘要</span><span><HardDrive size={17} />磁盘和每个扫描路径大小</span><span><AppWindow size={17} />软件、启动项和游戏库</span><span><ShieldCheck size={17} />只读工具自动执行</span></div></article>
-        <article className="glass-card action-card"><Zap size={22} /><h3>隐私策略</h3><p>天气等普通问题不发送电脑数据；存储问题先发送摘要，再按需查询。</p><button className="button primary" onClick={() => onNavigate("cleanup")}>打开清理方案</button></article>
-      </aside>
     </div>
   );
 }
@@ -1355,6 +1378,12 @@ function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [testingMedia, setTestingMedia] = useState<"" | "image" | "audio" | "video">("");
+  const [media, setMedia] = useState({
+    image: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 120000 },
+    audio: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 120000 },
+    video: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 300000 },
+  });
   const [status, setStatus] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [scheduler, setScheduler] = useState<SchedulerSettings>({
     enabled: true, startupQuickScan: true, dailyIncremental: true, weeklyFull: true, idleSeconds: 600,
@@ -1374,6 +1403,12 @@ function SettingsPage() {
     setSecureStorageAvailable(profile.secureStorageAvailable);
     setApiKey("");
     setClearApiKey(false);
+    const savedMedia = profile.capabilities?.media || {};
+    setMedia({
+      image: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 120000, ...savedMedia.image },
+      audio: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 120000, ...savedMedia.audio },
+      video: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 300000, ...savedMedia.video },
+    });
     setStatus(null);
   };
 
@@ -1428,6 +1463,11 @@ function SettingsPage() {
     setApiKey("");
     setApiKeyConfigured(false);
     setClearApiKey(false);
+    setMedia({
+      image: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 120000 },
+      audio: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 120000 },
+      video: { enabled: false, model: "", baseUrl: "", protocol: "openai-compatible", timeoutMs: 300000 },
+    });
     setStatus(null);
   };
 
@@ -1438,7 +1478,7 @@ function SettingsPage() {
       if (window.pcApi) {
         const saved = await window.pcApi.saveProviderProfile({
           id: profileId || `provider_${Date.now()}`, name, provider, model, baseUrl,
-          apiKey, clearApiKey, timeoutMs, isActive: true,
+          apiKey, clearApiKey, timeoutMs, isActive: true, capabilities: { media },
         });
         setApiKeyConfigured(saved.apiKeyConfigured);
         setSecureStorageAvailable(saved.secureStorageAvailable);
@@ -1481,6 +1521,31 @@ function SettingsPage() {
       setStatus({ kind: "error", text: error instanceof Error ? error.message : "连接测试失败" });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const testMediaConnection = async (mediaType: "image" | "audio" | "video") => {
+    if (!window.pcApi) return;
+    setTestingMedia(mediaType);
+    setStatus(null);
+    try {
+      const result = await window.pcApi.testMediaProvider({
+        id: profileId || "draft",
+        name,
+        provider,
+        model,
+        baseUrl,
+        apiKey,
+        clearApiKey,
+        timeoutMs,
+        isActive: true,
+        capabilities: { media },
+      }, mediaType);
+      setStatus({ kind: "success", text: `${mediaType} 媒体连接成功 · ${result.model} · ${formatBytes(result.bytes)}` });
+    } catch (error) {
+      setStatus({ kind: "error", text: error instanceof Error ? error.message : "媒体连接测试失败" });
+    } finally {
+      setTestingMedia("");
     }
   };
 
@@ -1579,6 +1644,64 @@ function SettingsPage() {
           <label>请求超时（秒）
             <input type="number" min={5} max={300} value={Math.round(timeoutMs / 1000)} disabled={loading || saving || provider === "local"} onChange={(event) => setTimeoutMs(Number(event.target.value) * 1000)} />
           </label>
+          <div className="media-settings">
+            <div className="settings-title">
+              <div><h3>媒体生成能力</h3><p>图片、音频、视频使用独立模型和端点。生成结果先暂存，确认完整方案后才写入目标路径。</p></div>
+            </div>
+            {(["image", "audio", "video"] as const).map((mediaType) => (
+              <div className="media-setting-row" key={mediaType}>
+                <label className="media-enable">
+                  <input
+                    type="checkbox"
+                    checked={media[mediaType].enabled}
+                    disabled={provider === "local" || loading || saving}
+                    onChange={(event) => setMedia((current) => ({
+                      ...current,
+                      [mediaType]: { ...current[mediaType], enabled: event.target.checked },
+                    }))}
+                  />
+                  {mediaType === "image" ? "图片" : mediaType === "audio" ? "音频" : "视频"}
+                </label>
+                <input
+                  value={media[mediaType].model}
+                  disabled={!media[mediaType].enabled || provider === "local"}
+                  onChange={(event) => setMedia((current) => ({
+                    ...current,
+                    [mediaType]: { ...current[mediaType], model: event.target.value },
+                  }))}
+                  placeholder="模型名称"
+                />
+                <input
+                  value={media[mediaType].baseUrl}
+                  disabled={!media[mediaType].enabled || provider === "local"}
+                  onChange={(event) => setMedia((current) => ({
+                    ...current,
+                    [mediaType]: { ...current[mediaType], baseUrl: event.target.value },
+                  }))}
+                  placeholder="HTTPS 生成端点"
+                />
+                <select
+                  value={media[mediaType].protocol}
+                  disabled={!media[mediaType].enabled || provider === "local"}
+                  onChange={(event) => setMedia((current) => ({
+                    ...current,
+                    [mediaType]: { ...current[mediaType], protocol: event.target.value },
+                  }))}
+                >
+                  <option value="openai-compatible">OpenAI 兼容</option>
+                  <option value="native">服务商原生</option>
+                </select>
+                <button
+                  className="button secondary"
+                  disabled={!media[mediaType].enabled || Boolean(testingMedia) || saving}
+                  onClick={() => void testMediaConnection(mediaType)}
+                >
+                  {testingMedia === mediaType ? <LoaderCircle className="spin" size={14} /> : <Zap size={14} />}
+                  测试
+                </button>
+              </div>
+            ))}
+          </div>
           {clearApiKey && <div className="settings-warning"><TriangleAlert size={15} />保存后将删除当前已配置的 API Key。</div>}
           {status && <div className={`settings-status ${status.kind}`}>{status.kind === "success" ? <CheckCircle2 size={15} /> : <TriangleAlert size={15} />}{status.text}</div>}
           <div className="settings-save">

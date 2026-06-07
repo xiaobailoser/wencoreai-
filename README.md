@@ -1,182 +1,187 @@
 <p align="center">
-  <img src="assets/wencore-icon-512.png" width="112" alt="WenCore logo" />
+  <img src="assets/wencore-icon-512.png" width="112" alt="WenCoreAI logo" />
 </p>
 
-<h1 align="center">WenCore 智能电脑管家</h1>
+<h1 align="center">WenCoreAI</h1>
 
 <p align="center">
-  电脑体检、存储分析、性能监控与 AI 优化建议的一体化桌面应用。
+  具备电脑体检、存储分析、工具调用和安全文件执行能力的桌面 AI 助手。
 </p>
 
-## 项目状态
+WenCoreAI 不只是把扫描结果发给大模型。它将 AI 对话、本机只读工具、结构化文件操作方案、安全确认、备份回滚和审计日志组合为一套完整的桌面执行流程。
 
-WenCore 当前以 Windows 为主要发布平台，同时提供 macOS 与 Linux 安装包和基础系统能力。
+## 核心能力
 
-| 能力 | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| CPU、内存、磁盘实时状态 | 完整 | 支持 | 支持 |
-| 文件与目录扫描 | 高速 Helper + Node 回退 | Node 扫描 | Node 扫描 |
-| C/D/整机聚合分析 | 完整 | 按挂载卷分析 | 按挂载卷分析 |
-| 软件与启动项清单 | 注册表、启动目录 | Applications、LaunchAgents | desktop、autostart |
-| Steam/Epic 游戏库 | Steam + Epic | Steam | Steam |
-| SMART、温度、UAC 操作 | 持续完善 | 预留接口 | 预留接口 |
-| Windows 托盘与安装器 | 完整 | 原生托盘与 DMG | 原生托盘与 AppImage/DEB |
+- AI 默认启动页：持久对话、新对话、Markdown 流式输出、停止生成和实时执行日志。
+- 二阶段 Agent：第一阶段理解意图并调用本机只读工具，第二阶段结合真实结果回答并生成待确认操作方案。
+- 最小上下文：天气、翻译和通用知识不附加电脑数据；存储、硬件、软件等问题只查询必要摘要。
+- 文件执行：创建目录，创建或修改文本、代码、DOCX、PDF、ZIP 和任意 Base64 二进制。
+- 媒体生成：为每个 AI 服务商独立配置图片、音频和视频模型、端点、协议与超时。
+- EXE 保存：校验 MZ、PE 文件头、架构、大小和 SHA-256，仅允许保存，绝不运行。
+- 存储分析：单盘、整机和指定目录扫描，展示目录热力图、分类、Top 大文件和路径大小。
+- 电脑体检：实时 CPU、内存、磁盘、软件、启动项、游戏库、重复文件和硬件健康数据。
+- SQLite 持久化：保存配置、扫描快照、性能趋势、会话、工具调用、操作方案和审计记录。
 
-## 核心功能
+<img width="2540" height="1501" alt="WenCoreAI dashboard" src="https://github.com/user-attachments/assets/62641207-af89-414e-898f-4dfbbd4b6ad6" />
 
-- 实时首页：CPU、内存、磁盘容量和性能趋势自动更新。
-<img width="2540" height="1501" alt="image" src="https://github.com/user-attachments/assets/62641207-af89-414e-898f-4dfbbd4b6ad6" />
+<img width="2517" height="1471" alt="WenCoreAI storage analyzer" src="https://github.com/user-attachments/assets/83b3c29e-4ae1-4d64-ad68-385cd307f9e7" />
 
-- 存储分析：支持单盘、整机或指定目录扫描，展示目录热力图、分类与大文件。
-<img width="2517" height="1471" alt="image" src="https://github.com/user-attachments/assets/83b3c29e-4ae1-4d64-ad68-385cd307f9e7" />
+<img width="1537" height="1056" alt="WenCoreAI assistant" src="https://github.com/user-attachments/assets/388c20bb-8039-40f4-bf23-b583e009fc40" />
 
-- AI 电脑顾问：Markdown、流式输出、停止生成和可见工具调用。
-- 智能上下文：普通问题不上传电脑数据，电脑问题仅按需查询最小必要信息。
-- AI 服务商：OpenAI、DeepSeek、Claude、Gemini、通义千问、豆包、Kimi、MiniMax、MiMo 和自定义兼容接口。
-- 本地数据库：保存配置、扫描快照、性能趋势、会话、工具调用和操作审计。
-- 软件、启动项、游戏库、硬件健康和重复文件检测。
-- 危险操作保护：二次确认、系统目录保护、优先回收站和审计记录。
-<img width="1537" height="1056" alt="image" src="https://github.com/user-attachments/assets/388c20bb-8039-40f4-bf23-b583e009fc40" />
+## 二阶段执行
 
-## 数据库位置
+```mermaid
+sequenceDiagram
+  actor User as 用户
+  participant UI as React 对话界面
+  participant Agent as AI Agent
+  participant Tools as 本机只读工具
+  participant Engine as 安全执行引擎
+  participant FS as 文件系统
 
-Windows 首次启动时优先使用：
+  User->>UI: 提问或明确指定文件路径
+  UI->>Agent: 对话与最小必要上下文
+  Agent->>Tools: 查询磁盘、目录、软件或明确文件
+  Tools-->>Agent: 分页、截断后的真实结果
+  Agent-->>UI: Markdown 流式回答
+  Agent->>Engine: 结构化文件操作方案
+  Engine-->>UI: 路径、大小、SHA-256、差异、风险和预览
+  User->>Engine: 确认全部 + 一次性令牌
+  Engine->>FS: 暂存、备份、指纹复核、执行
+  Engine-->>UI: 实时进度、结果与回滚信息
+```
+
+第一阶段最多进行 8 轮受控工具调用。模型不能生成或执行任意 PowerShell、CMD、Shell；它只能选择应用预先注册的白名单工具。
+
+文件内容只有在用户当前问题中明确写出绝对路径时才会读取。文本最多向模型提供 1 MB，二进制只提供大小、时间和 SHA-256 等元数据。若读取内容会发送给云端服务商，实时日志会记录该工具调用。
+
+## 文件与媒体
+
+| 类型 | 实现 |
+| --- | --- |
+| 文本、代码 | UTF-8 暂存、差异预览、覆盖备份 |
+| DOCX | 结构化标题、段落、列表和表格 |
+| PDF | 禁用 JavaScript 的隔离窗口打印 |
+| ZIP | 仅打包方案列出的真实文件，拒绝绝对内部路径与 `..` |
+| 图片、音频、视频 | 服务商媒体端点返回 Base64 或受限 HTTPS URL |
+| 任意二进制 | 分块 Base64 解码，核验声明大小和 SHA-256 |
+| EXE | 校验 PE 文件头和架构，只保存，不运行 |
+
+单文件上限为 100 MB，单次方案累计上限为 500 MB。媒体下载只允许当前服务商配置的 HTTPS 主机，禁止重定向并限制响应大小与超时。
+
+## 安全模型
+
+- 所有创建、覆盖、删除和媒体落盘都必须先生成结构化方案。
+- 用户点击“确认全部”时提交一次性确认令牌；过期、重复或令牌不匹配会被主进程拒绝。
+- 确认前后都重新核对目标文件指纹，文件被其他程序修改后方案自动失效。
+- 覆盖先写入同目录临时文件，校验后替换；原文件自动备份并可回滚。
+- 删除文件和非空目录统一进入系统回收站，不提供绕过确认的直接删除 IPC。
+- Windows、Program Files、ProgramData、Boot、Recovery、System Volume Information、回收站、应用安装目录、数据库、暂存和备份目录受到保护。
+- 拒绝路径穿越、符号链接和重解析点逃逸。
+- AI 不得运行、签名、提权或启动生成的 EXE、脚本、安装包和命令文件。
+- API Key 使用 Electron `safeStorage` 加密，不明文写入 SQLite，也不返回渲染进程。
+
+## 架构
+
+```mermaid
+flowchart LR
+  UI["React + TypeScript<br/>Markdown / 操作卡片 / 日志"] --> IPC["contextIsolation IPC"]
+  IPC --> Main["Electron 主进程"]
+  Main --> Agent["二阶段 AI Agent"]
+  Agent --> Providers["文本与媒体服务商适配器"]
+  Agent --> Tools["白名单只读工具"]
+  Main --> Engine["安全文件执行引擎"]
+  Engine --> Stage["暂存 / 哈希 / PE 校验"]
+  Engine --> Backup["备份 / 回滚 / 回收站"]
+  Main --> DB["node:sqlite<br/>WAL / 迁移 / 审计"]
+  Main --> Scan["扫描与调度服务"]
+  Scan --> Helper["Windows C# Helper"]
+  Scan --> NodeScan["跨平台 Node 扫描器"]
+```
+
+支持 OpenAI、DeepSeek、Claude、Gemini、通义千问、豆包、Kimi、MiniMax、小米 MiMo 和自定义兼容接口。每个配置可以独立保存文本模型、Base URL、API Key、超时，以及图片、音频、视频能力。
+
+## 可点击本地路径
+
+AI 回答中的绝对路径会显示为本地路径按钮：
+
+- 文件存在时，在资源管理器中选中。
+- 文件夹存在时，直接打开。
+- 路径不存在时，显示明确错误。
+- 路径不会作为浏览器协议、命令行或外部应用参数执行。
+
+## 数据与扫描
+
+Windows 默认优先使用：
 
 ```text
 D:\WenCore\Data\wencore.sqlite
 ```
 
-如果 D 盘不存在或不可写，会自动回退到 Electron 用户数据目录。可以在：
+若 D 盘不可用，会回退到 Electron 用户数据目录。可在“设置 -> 数据库存储”迁移数据库。扫描成功后以事务替换最新快照；失败或取消不会覆盖旧数据。
 
-```text
-设置 -> 数据库存储 -> 更改存储位置
-```
+默认调度：
 
-选择任意本地目录。迁移过程会暂停后台写入，关闭数据库后复制并验证新文件；失败时自动恢复原数据库。
+- 启动 90 秒后快速扫描。
+- 每日空闲时增量扫描。
+- 每周日 03:00 全量扫描。
+- 性能数据每 2 秒更新并降采样持久化。
 
-macOS 与 Linux 默认将数据库放在应用用户数据目录下的 `data` 子目录。
+## 平台
 
-## 下载与安装
+| 能力 | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| AI 对话、文件方案与数据库 | 支持 | 支持 | 支持 |
+| CPU、内存、磁盘状态 | 完整 | 支持 | 支持 |
+| 文件扫描 | C# Helper + Node 回退 | Node | Node |
+| 软件、启动项和游戏库 | Windows 原生来源 | 基础来源 | 基础来源 |
+| 安装包 | NSIS EXE | DMG / ZIP | AppImage / DEB |
 
-从 GitHub Releases 下载对应平台的安装包：
+## 开发
 
-- Windows：`WenCore-PC-Analyzer-<version>-x64.exe`
-- macOS Intel：`WenCore-PC-Analyzer-<version>-mac-x64.dmg`
-- macOS Apple Silicon：`WenCore-PC-Analyzer-<version>-mac-arm64.dmg`
-- Linux：`.AppImage` 或 `.deb`
-
-未签名的 macOS 测试构建可能触发 Gatekeeper 提示。正式发布时应配置 Apple Developer ID、notarization 和 Windows 代码签名证书。
-
-## 技术架构
-
-```mermaid
-flowchart LR
-  UI["React + TypeScript"] --> IPC["类型化 Electron IPC"]
-  IPC --> Main["Electron 主进程"]
-  Main --> DB["node:sqlite / WAL"]
-  Main --> Scan["扫描服务"]
-  Scan --> Helper["Windows C# Helper"]
-  Scan --> NodeScan["跨平台 Node 扫描器"]
-  Main --> AI["AI 服务商适配层"]
-  AI --> Tools["只读本机工具"]
-```
-
-## 本地开发
-
-要求：
-
-- Node.js 22 或更高版本
-- npm 10 或更高版本
-- Windows 高速 Helper 需要 .NET SDK 9
-
-安装依赖：
+要求 Node.js 22、npm 10；Windows Helper 需要 .NET SDK 9。
 
 ```bash
 npm install
-```
-
-启动开发环境：
-
-```bash
 npm run dev
+npm test
 ```
 
-Windows 构建 Helper：
-
-```powershell
-npm run helper:build
-```
-
-运行完整测试：
+单独测试安全执行与媒体适配：
 
 ```bash
-npm test
+npm run test:actions
+npm run test:media
 ```
 
 ## 打包
 
-Windows：
-
-```powershell
+```bash
 npm run dist:win
-```
-
-macOS，必须在 macOS 主机执行：
-
-```bash
 npm run dist:mac
-```
-
-Linux x64：
-
-```bash
 npm run dist:linux
 ```
 
-Linux arm64：
-
-```bash
-npm run dist:linux:arm64
-```
-
-产物默认输出到 `dist/`。
+macOS 安装包必须在 macOS 主机构建。GitHub Actions 会在对应系统 Runner 上完成三平台构建。
 
 ## GitHub Release
 
-仓库包含以下自动化：
+从 [GitHub Releases](https://github.com/xiaobailoser/wencoreai-/releases) 下载：
 
-- `.github/workflows/ci.yml`：三平台构建和测试。
-- `.github/workflows/release.yml`：推送 `v*` 标签时生成各平台安装包并创建 Release。
+- Windows：`WenCore-PC-Analyzer-<version>-x64.exe`
+- macOS：`WenCore-PC-Analyzer-<version>-mac-<arch>.dmg`
+- Linux：`WenCore-PC-Analyzer-<version>-linux-<arch>.AppImage` 或 `.deb`
+- 校验：`SHA256SUMS.txt`
 
-发布示例：
+推送 `v*` 标签会触发 `.github/workflows/release.yml`，运行测试、构建 Windows/macOS/Linux 产物并创建正式 Release。
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+正式签名可通过 GitHub Actions Secrets 配置 Windows 代码签名和 Apple Developer ID/notarization。没有证书时产物为未签名构建。
 
-正式签名可在 GitHub Actions Secrets 中配置：
+## 隐私
 
-- Windows：`WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`
-- macOS：`MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`
-- Apple notarization：`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`
+WenCoreAI 不会自动上传完整文件树。与电脑无关的问题不附加电脑数据；相关问题只发送完成回答所需的最小结果。请在使用云端模型前阅读对应服务商的数据政策。
 
-没有配置证书时，工作流会生成未签名测试包。
-
-## 隐私与安全
-
-- API Key 使用 Electron `safeStorage` 加密，不明文返回渲染进程。
-- AI 不会自动上传完整文件树，只发送回答问题所需的最小摘要或工具查询结果。
-- AI 只能自动执行只读查询；删除、移动、卸载和禁用必须由用户确认。
-- 详细文件清单仅保留最新成功快照；失败或取消扫描不会覆盖旧快照。
-- 性能趋势默认保留 90 天，AI 会话和工具记录默认保留 30 天。
-- 模型输出不能生成并执行任意 PowerShell、CMD 或 shell 命令。
-
-发现安全问题请阅读 [SECURITY.md](SECURITY.md)，不要在公开 Issue 中提交 API Key、个人路径或扫描数据库。
-
-## 贡献
-
-欢迎提交 Issue 和 Pull Request。开发约定与提交流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+发现安全问题请阅读 [SECURITY.md](SECURITY.md)，不要在公开 Issue 中提交 API Key、私人文件内容、个人路径或扫描数据库。
 
 ## License
 

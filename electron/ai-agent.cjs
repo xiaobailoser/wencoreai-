@@ -17,6 +17,9 @@ const READ_ONLY_TOOLS = Object.freeze({
   get_directory_children: {
     description: "查询已扫描目录的直接子目录和文件及其占用大小。",
   },
+  read_explicit_file: {
+    description: "读取用户在当前问题中明确写出的本地文件路径。文本最多读取 1 MB；二进制只返回大小、类型和哈希。",
+  },
   scan_path: {
     description: "只读扫描指定的本地目录。仅在现有扫描缺失或用户明确要求扫描某路径时调用。",
   },
@@ -97,6 +100,10 @@ function sanitizeArguments(name, input, homePath) {
       mode: args.mode === "full" ? "full" : "quick",
     };
   }
+  if (name === "read_explicit_file") {
+    const requested = typeof args.path === "string" ? args.path.trim() : "";
+    return { path: requested && path.isAbsolute(requested) ? path.resolve(requested) : "" };
+  }
   if (name === "get_performance_history") {
     return { limit: Math.max(10, Math.min(Number(args.limit) || 120, 1000)) };
   }
@@ -111,9 +118,12 @@ function normalizeToolPlan(raw, homePath) {
   const tools = [];
   for (const call of Array.isArray(raw?.tools) ? raw.tools : []) {
     const name = typeof call?.name === "string" ? call.name : "";
-    if (!Object.hasOwn(READ_ONLY_TOOLS, name) || seen.has(name) || tools.length >= 8) continue;
-    seen.add(name);
-    tools.push({ name, arguments: sanitizeArguments(name, call.arguments, homePath) });
+    if (!Object.hasOwn(READ_ONLY_TOOLS, name) || tools.length >= 8) continue;
+    const argumentsValue = sanitizeArguments(name, call.arguments, homePath);
+    const key = name === "read_explicit_file" ? `${name}:${argumentsValue.path}` : name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tools.push({ name, arguments: argumentsValue });
   }
   return {
     intent,
@@ -185,11 +195,102 @@ async function createToolPlan(profile, messages, providerRequest, homePath, obse
   }
 }
 
+function isMutationRequest(question) {
+  return /创建|新建|写入|保存|修改|覆盖|替换|删除|移入回收站|压缩|打包|制作|生成.{0,8}(文件|图片|图像|音频|视频|文档|word|docx|pdf|zip|压缩包|exe|程序)|create|write|save|modify|delete|remove|compress|archive|generate/i
+    .test(String(question || ""));
+}
+
+function actionPlannerPrompt() {
+  return `你是 WenCoreAI 的文件操作方案生成器。你只能提出方案，不能执行任何操作。
+仅当用户明确要求创建、修改、保存或删除本地文件时返回操作。
+
+可用操作：
+- create_directory: {"type":"create_directory","target":"绝对路径","description":"说明"}
+- write_text: {"type":"write_text","target":"绝对路径","content":"UTF-8内容","mimeType":"可选","description":"说明"}
+- write_base64: {"type":"write_base64","target":"绝对路径","base64":"纯Base64或data URL","mimeType":"类型","description":"说明"}
+- create_docx: {"type":"create_docx","target":"绝对.docx路径","document":{"blocks":[{"type":"heading|paragraph|list|table",...}]},"description":"说明"}
+- create_pdf: {"type":"create_pdf","target":"绝对.pdf路径","html":"安全HTML正文","description":"说明"}
+- create_zip: {"type":"create_zip","target":"绝对.zip路径","sources":[{"path":"已有绝对路径","name":"压缩包内相对路径"}],"description":"说明"}
+- generate_media: {"type":"generate_media","target":"绝对路径","mediaType":"image|audio|video","prompt":"生成提示词","options":{},"description":"说明"}
+- trash: {"type":"trash","target":"已存在绝对路径","description":"说明"}
+
+只返回 JSON：
+{"summary":"方案概述","operations":[]}
+
+规则：
+1. 目标必须是用户明确指定或能够从明确目录和文件名无歧义推导的绝对路径。无法确定路径时 operations=[]。
+2. 不得提出执行 EXE、脚本、命令、PowerShell、CMD、shell、安装、签名或提权。
+3. EXE 和任意二进制只能使用 write_base64 保存。
+4. 图片、音频、视频优先使用 generate_media；已有 Base64 时使用 write_base64。
+5. 删除只使用 trash。
+6. 最多 50 项，不要输出 Markdown。`;
+}
+
+function normalizeActionProposal(raw) {
+  const operations = [];
+  const allowed = new Set([
+    "create_directory", "write_text", "write_base64", "create_docx",
+    "create_pdf", "create_zip", "generate_media", "trash",
+  ]);
+  for (const item of Array.isArray(raw?.operations) ? raw.operations : []) {
+    const type = String(item?.type || "");
+    const target = String(item?.target || "").trim();
+    if (!allowed.has(type) || !path.isAbsolute(target) || operations.length >= 50) continue;
+    const operation = {
+      type,
+      target: path.resolve(target),
+      description: String(item.description || "").slice(0, 500),
+    };
+    if (type === "write_text") {
+      operation.content = String(item.content || "");
+      operation.mimeType = String(item.mimeType || "").slice(0, 120);
+    } else if (type === "write_base64") {
+      operation.base64 = String(item.base64 || "");
+      operation.mimeType = String(item.mimeType || "application/octet-stream").slice(0, 120);
+      if (item.declaredSize != null) operation.declaredSize = Number(item.declaredSize);
+      if (item.sha256) operation.sha256 = String(item.sha256).toLowerCase().slice(0, 64);
+    } else if (type === "create_docx") {
+      operation.document = item.document && typeof item.document === "object" ? item.document : { text: String(item.content || "") };
+    } else if (type === "create_pdf") {
+      operation.html = String(item.html || item.content || "").slice(0, 2_000_000);
+    } else if (type === "create_zip") {
+      operation.sources = (Array.isArray(item.sources) ? item.sources : []).slice(0, 5000).map((source) => ({
+        path: String(source?.path || ""),
+        name: String(source?.name || ""),
+      })).filter((source) => path.isAbsolute(source.path));
+    } else if (type === "generate_media") {
+      operation.mediaType = ["image", "audio", "video"].includes(item.mediaType) ? item.mediaType : "image";
+      operation.prompt = String(item.prompt || "").slice(0, 12000);
+      operation.options = item.options && typeof item.options === "object" ? item.options : {};
+    }
+    operations.push(operation);
+  }
+  return { summary: String(raw?.summary || "AI 文件操作方案").slice(0, 1000), operations };
+}
+
+async function createActionProposal(profile, messages, observations, providerRequest) {
+  const question = messages.at(-1)?.content || "";
+  if (!isMutationRequest(question) || profile.provider === "local") return null;
+  const context = observations.length
+    ? `\n\n本轮只读工具结果：${JSON.stringify(observations).slice(0, 30000)}`
+    : "";
+  const result = await providerRequest(profile, messages.slice(-8), {
+    system: `${actionPlannerPrompt()}${context}`,
+    maxTokens: 4000,
+    temperature: 0,
+    timeoutMs: Math.min(profile.timeoutMs || 60000, 120000),
+  });
+  return normalizeActionProposal(extractJson(result.text));
+}
+
 module.exports = {
   READ_ONLY_TOOLS,
+  createActionProposal,
   createToolPlan,
   extractJson,
   fallbackToolPlan,
   normalizeToolPlan,
+  normalizeActionProposal,
   plannerSystemPrompt,
+  isMutationRequest,
 };

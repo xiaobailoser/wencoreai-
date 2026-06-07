@@ -3,6 +3,7 @@ dist/
 .npm-cache/
 .electron-cache/
 .build-cache/
+.cache/
 .dotnet-home/
 windows-helper/bin/
 windows-helper/obj/
