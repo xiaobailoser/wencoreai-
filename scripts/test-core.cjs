@@ -44,6 +44,33 @@ async function run() {
     reason: "late helper batch",
   }]), false, "late helper batches must be ignored after scan cleanup");
 
+  const conversationId = "conversation_test";
+  db.createConversation({ id: conversationId, title: "新对话" });
+  db.saveMessage({
+    id: "message_user",
+    conversationId,
+    role: "user",
+    content: "分析 C 盘空间",
+  });
+  db.saveMessage({
+    id: "message_assistant",
+    conversationId,
+    role: "assistant",
+    content: "正在分析。",
+    meta: { provider: "local" },
+  });
+  db.saveAiRunEvent({
+    id: "event_planning",
+    conversationId,
+    requestId: "request_test",
+    type: "phase",
+    phase: "planning",
+    payload: { message: "第一阶段规划" },
+  });
+  assert.equal(db.listConversations()[0].title, "分析 C 盘空间");
+  assert.equal(db.getConversation(conversationId).messages.length, 2);
+  assert.equal(db.getAiRunEvents(conversationId)[0].phase, "planning");
+
   const controller = createScanController();
   controller.cancel();
   await assert.rejects(() => scanDirectory(fixture, { controller }), /扫描已取消/);

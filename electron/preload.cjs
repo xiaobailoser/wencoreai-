@@ -43,6 +43,11 @@ contextBridge.exposeInMainWorld("pcApi", {
   startAiStream: (request) => ipcRenderer.invoke("ai:stream-start", request),
   cancelAiStream: (requestId) => ipcRenderer.invoke("ai:stream-cancel", requestId),
   onAiStreamEvent: (listener) => subscribe("ai:stream-event", listener),
+  listConversations: () => ipcRenderer.invoke("conversations:list"),
+  createConversation: (input) => ipcRenderer.invoke("conversations:create", input),
+  getConversation: (id) => ipcRenderer.invoke("conversations:get", id),
+  deleteConversation: (id) => ipcRenderer.invoke("conversations:delete", id),
+  getConversationLogs: (id, limit) => ipcRenderer.invoke("conversations:logs", { id, limit }),
   generateCleanupPlan: (request) => ipcRenderer.invoke("ai:cleanup-plan", request),
 
   getInventory: (kind) => ipcRenderer.invoke("inventory:get", kind),

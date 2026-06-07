@@ -113,7 +113,11 @@ export type AiChatMessage = { role: "user" | "assistant"; content: string };
 
 export type AiStreamEvent = {
   requestId: string;
-  type: "start" | "text_delta" | "tool_call" | "tool_result" | "usage" | "done" | "error";
+  type: "start" | "phase" | "text_delta" | "tool_call" | "tool_result" | "usage" | "done" | "error";
+  logId?: string;
+  createdAt?: string;
+  phase?: "planning" | "tool_execution" | "answering" | "completed";
+  message?: string;
   delta?: string;
   tool?: string;
   arguments?: Record<string, unknown>;
@@ -122,6 +126,33 @@ export type AiStreamEvent = {
   model?: string;
   latencyMs?: number;
   error?: string;
+};
+
+export type AiStoredMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  meta: Record<string, unknown>;
+  createdAt: string;
+};
+
+export type AiConversation = {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount?: number;
+  preview?: string;
+  messages?: AiStoredMessage[];
+};
+
+export type AiExecutionLog = {
+  id: string;
+  requestId: string;
+  type: AiStreamEvent["type"];
+  phase?: AiStreamEvent["phase"];
+  payload: Record<string, unknown>;
+  createdAt: string;
 };
 
 export type CleanupPlanResult = AiCallResult & {
@@ -193,6 +224,11 @@ export type PcApi = {
   startAiStream: (request: { requestId: string; conversationId: string; messages: AiChatMessage[] }) => Promise<AiCallResult | { requestId: string }>;
   cancelAiStream: (requestId: string) => Promise<boolean>;
   onAiStreamEvent: (listener: (event: AiStreamEvent) => void) => () => void;
+  listConversations: () => Promise<AiConversation[]>;
+  createConversation: (input?: { title?: string }) => Promise<AiConversation>;
+  getConversation: (id: string) => Promise<AiConversation | null>;
+  deleteConversation: (id: string) => Promise<boolean>;
+  getConversationLogs: (id: string, limit?: number) => Promise<AiExecutionLog[]>;
   generateCleanupPlan: (request: { candidates: CleanupCandidate[]; context?: string }) => Promise<CleanupPlanResult>;
   getInventory: (kind: InventoryKind) => Promise<InventoryResult | null>;
   refreshInventory: (kind: InventoryKind) => Promise<InventoryResult>;

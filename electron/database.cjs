@@ -112,6 +112,19 @@ class AppDatabase {
         result_json TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS ai_run_events (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        request_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        phase TEXT,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ai_run_events_conversation
+        ON ai_run_events(conversation_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS ai_run_events_request
+        ON ai_run_events(request_id, created_at);
       CREATE TABLE IF NOT EXISTS action_audit (
         id TEXT PRIMARY KEY,
         action TEXT NOT NULL,
@@ -411,8 +424,97 @@ class AppDatabase {
         INSERT INTO messages(id, conversation_id, role, content, meta_json, created_at)
         VALUES(?, ?, ?, ?, ?, ?)
       `).run(id, conversationId, role, content, JSON.stringify(meta), now);
+      if (role === "user" && content.trim()) {
+        this.db.prepare(`
+          UPDATE conversations SET title = ?
+          WHERE id = ? AND title = ?
+        `).run(content.trim().slice(0, 60), conversationId, "\u65b0\u5bf9\u8bdd");
+      }
       this.db.prepare("DELETE FROM conversations WHERE updated_at < datetime('now', '-30 days')").run();
     });
+  }
+
+  createConversation({ id, title = "新对话" }) {
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO conversations(id, title, created_at, updated_at)
+      VALUES(?, ?, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `).run(id, String(title || "新对话").slice(0, 100), now, now);
+    return this.getConversation(id);
+  }
+
+  listConversations(limit = 100) {
+    return this.db.prepare(`
+      SELECT c.id, c.title, c.created_at AS createdAt, c.updated_at AS updatedAt,
+             COUNT(m.id) AS messageCount,
+             COALESCE((
+               SELECT content FROM messages latest
+               WHERE latest.conversation_id = c.id
+               ORDER BY latest.created_at DESC LIMIT 1
+             ), '') AS preview
+      FROM conversations c
+      LEFT JOIN messages m ON m.conversation_id = c.id
+      GROUP BY c.id
+      ORDER BY c.updated_at DESC
+      LIMIT ?
+    `).all(Math.max(1, Math.min(Number(limit) || 100, 500)));
+  }
+
+  getConversation(conversationId) {
+    const conversation = this.db.prepare(`
+      SELECT id, title, created_at AS createdAt, updated_at AS updatedAt
+      FROM conversations WHERE id = ?
+    `).get(conversationId);
+    if (!conversation) return null;
+    const messages = this.db.prepare(`
+      SELECT id, role, content, meta_json AS metaJson, created_at AS createdAt
+      FROM messages WHERE conversation_id = ?
+      ORDER BY created_at ASC, rowid ASC
+    `).all(conversationId).map((message) => ({
+      id: message.id,
+      role: message.role,
+      content: message.content,
+      meta: this.parseJson(message.metaJson, {}),
+      createdAt: message.createdAt,
+    }));
+    return { ...conversation, messages };
+  }
+
+  deleteConversation(conversationId) {
+    const result = this.db.prepare("DELETE FROM conversations WHERE id = ?").run(conversationId);
+    return Boolean(result.changes);
+  }
+
+  saveAiRunEvent(record) {
+    const createdAt = record.createdAt || new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO ai_run_events(
+        id, conversation_id, request_id, event_type, phase, payload_json, created_at
+      ) VALUES(?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      record.id, record.conversationId, record.requestId, record.type,
+      record.phase || null, JSON.stringify(record.payload || {}), createdAt,
+    );
+    return { ...record, createdAt };
+  }
+
+  getAiRunEvents(conversationId, limit = 500) {
+    return this.db.prepare(`
+      SELECT id, request_id AS requestId, event_type AS type, phase,
+             payload_json AS payloadJson, created_at AS createdAt
+      FROM ai_run_events WHERE conversation_id = ?
+      ORDER BY created_at ASC, rowid ASC
+      LIMIT ?
+    `).all(conversationId, Math.max(1, Math.min(Number(limit) || 500, 2000)))
+      .map((row) => ({
+        id: row.id,
+        requestId: row.requestId,
+        type: row.type,
+        phase: row.phase || undefined,
+        payload: this.parseJson(row.payloadJson, {}),
+        createdAt: row.createdAt,
+      }));
   }
 
   saveToolCall(record) {

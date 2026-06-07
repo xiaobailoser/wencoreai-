@@ -618,6 +618,7 @@ async function runAgentToolLoop(profile, messages, requestId, conversationId, em
   let intent = "general";
   let plannerSource = "model";
   for (let round = 0; round < 3 && executed.size < 8; round += 1) {
+    emit({ type: "phase", phase: "planning", message: `正在进行第 ${round + 1} 轮请求分析` });
     emit({ type: "tool_call", tool: "analyze_request", arguments: { round: round + 1 } });
     const plan = await createToolPlan(profile, messages, providerRequest, os.homedir(), observations);
     intent = plan.intent;
@@ -636,6 +637,7 @@ async function runAgentToolLoop(profile, messages, requestId, conversationId, em
       return !hasExecuted || canRefresh;
     }).slice(0, 8 - executed.size);
     if (!pending.length) break;
+    emit({ type: "phase", phase: "tool_execution", message: `准备执行 ${pending.length} 个只读工具` });
     for (const call of pending) {
       executed.add(repeatableAfterScan.has(call.name) ? `${call.name}:${round}` : call.name);
       try {
@@ -662,11 +664,30 @@ async function streamAiChat(event, request) {
   const profile = callableProfile(database.getActiveProviderProfile());
   const controller = new AbortController();
   activeStreams.set(requestId, controller);
-  const emit = (payload) => event.sender.send("ai:stream-event", { requestId, ...payload });
-  emit({ type: "start", provider: profile.provider, model: profile.model });
   database.saveMessage({ id: id("message"), conversationId, role: "user", content: latestQuestion });
+  const emit = (payload) => {
+    const createdAt = new Date().toISOString();
+    let logId;
+    if (payload.type !== "text_delta") {
+      logId = id("ai_event");
+      database.saveAiRunEvent({
+        id: logId,
+        conversationId,
+        requestId,
+        type: payload.type,
+        phase: payload.phase,
+        payload,
+        createdAt,
+      });
+    }
+    if (!event.sender.isDestroyed()) {
+      event.sender.send("ai:stream-event", { requestId, ...payload, logId, createdAt });
+    }
+  };
+  emit({ type: "start", provider: profile.provider, model: profile.model });
   try {
     if (profile.provider === "local") {
+      emit({ type: "phase", phase: "planning", message: "正在读取本地扫描摘要" });
       const latest = database.getLatestScan();
       const answer = latest
         ? `## 本地分析\n\n当前扫描路径：\`${latest.rootPath}\`\n\n- 已扫描文件：${latest.fileCount.toLocaleString()}\n- 已分析空间：${(latest.totalSize / GB).toFixed(1)} GB\n- 最大分类：${latest.categories?.[0]?.name || "未知"}\n\n如需云端模型分析，请在设置中启用一个 AI 服务商。`
@@ -676,11 +697,13 @@ async function streamAiChat(event, request) {
         emit({ type: "text_delta", delta: part });
         await new Promise((resolve) => setTimeout(resolve, 12));
       }
+      emit({ type: "phase", phase: "completed", message: "本地分析已完成" });
       emit({ type: "done", provider: "local", model: "local", latencyMs: 0 });
       database.saveMessage({ id: id("message"), conversationId, role: "assistant", content: answer, meta: { provider: "local" } });
       return { requestId };
     }
     const agentContext = await runAgentToolLoop(profile, messages, requestId, conversationId, emit);
+    emit({ type: "phase", phase: "answering", message: "工具查询完成，正在生成最终回答" });
     const system = [
       "你是 WenCore 智能电脑管家。使用 Markdown 回答，结论清晰、可操作。",
       "不得声称执行了没有真实执行的操作。删除建议必须区分可安全删除、需要确认、禁止删除。",
@@ -696,7 +719,12 @@ async function streamAiChat(event, request) {
       system,
       controller,
       maxTokens: 2400,
-      onEvent: emit,
+      onEvent: (payload) => {
+        if (payload.type === "done") {
+          emit({ type: "phase", phase: "completed", message: "最终回答生成完成" });
+        }
+        emit(payload);
+      },
     });
     database.saveMessage({
       id: id("message"), conversationId, role: "assistant", content: result.text,
@@ -705,6 +733,13 @@ async function streamAiChat(event, request) {
     return { requestId, ...result };
   } catch (error) {
     emit({ type: "error", error: error?.message || String(error) });
+    database.saveMessage({
+      id: id("message"),
+      conversationId,
+      role: "assistant",
+      content: "",
+      meta: { status: "error", error: error?.message || String(error), provider: profile.provider, model: profile.model },
+    });
     throw error;
   } finally {
     activeStreams.delete(requestId);
@@ -956,6 +991,14 @@ function registerIpc() {
     if (controller) controller.abort("user");
     return Boolean(controller);
   });
+  ipcMain.handle("conversations:list", () => database.listConversations());
+  ipcMain.handle("conversations:create", (_, input) => database.createConversation({
+    id: id("conversation"),
+    title: String(input?.title || "新对话").slice(0, 100),
+  }));
+  ipcMain.handle("conversations:get", (_, conversationId) => database.getConversation(String(conversationId)));
+  ipcMain.handle("conversations:delete", (_, conversationId) => database.deleteConversation(String(conversationId)));
+  ipcMain.handle("conversations:logs", (_, input) => database.getAiRunEvents(String(input?.id || ""), input?.limit));
   ipcMain.handle("ai:cleanup-plan", (_, request) => generateAiCleanupPlan(request));
 
   ipcMain.handle("inventory:get", (_, kind) => database.getInventory(String(kind)));

@@ -22,8 +22,10 @@ import {
   MessageSquareText,
   MoreHorizontal,
   PackageOpen,
+  Plus,
   Rocket,
   ScanLine,
+  ScrollText,
   Search,
   Settings,
   ShieldAlert,
@@ -47,6 +49,8 @@ import {
 } from "recharts";
 import type {
   AiCallResult,
+  AiConversation,
+  AiExecutionLog,
   AiProvider,
   AiSettings,
   AiStreamEvent,
@@ -788,6 +792,320 @@ function CleanupPage({ candidates, loading, system, scan, onOpen }: {
 }
 
 function AssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNavigate }: {
+  system: SystemOverview;
+  scan: ScanResult;
+  initialPrompt: string;
+  onPromptConsumed: () => void;
+  onNavigate: (page: Page) => void;
+}) {
+  type ChatEntry = {
+    id: string;
+    role: "ai" | "user";
+    text: string;
+    meta?: string;
+    tools?: string[];
+    createdAt?: string;
+  };
+
+  const [messages, setMessages] = useState<ChatEntry[]>([]);
+  const [conversations, setConversations] = useState<AiConversation[]>([]);
+  const [conversationId, setConversationId] = useState("");
+  const [logs, setLogs] = useState<AiExecutionLog[]>([]);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [loadingConversation, setLoadingConversation] = useState(true);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [service, setService] = useState("读取配置中");
+  const requestRef = useRef("");
+  const conversationRef = useRef("");
+  const suggestions = ["为什么 C 盘满了？", "帮我规划释放 20GB", "我应该升级什么硬件？"];
+
+  const refreshConversations = async () => {
+    const items = await window.pcApi?.listConversations() || [];
+    setConversations(items);
+    return items;
+  };
+
+  const loadConversation = async (id: string) => {
+    if (!window.pcApi || sending) return;
+    setLoadingConversation(true);
+    const [conversation, storedLogs] = await Promise.all([
+      window.pcApi.getConversation(id),
+      window.pcApi.getConversationLogs(id, 800),
+    ]);
+    if (conversation) {
+      conversationRef.current = conversation.id;
+      setConversationId(conversation.id);
+      setMessages((conversation.messages || []).map((message) => ({
+        id: message.id,
+        role: message.role === "assistant" ? "ai" : "user",
+        text: message.content || String(message.meta?.error || ""),
+        meta: [message.meta?.provider, message.meta?.model].filter(Boolean).join(" · "),
+        createdAt: message.createdAt,
+      })));
+      setLogs(storedLogs);
+    }
+    setLoadingConversation(false);
+  };
+
+  const createNewConversation = async () => {
+    if (!window.pcApi || sending) return null;
+    const conversation = await window.pcApi.createConversation({ title: "新对话" });
+    conversationRef.current = conversation.id;
+    setConversationId(conversation.id);
+    setMessages([]);
+    setLogs([]);
+    setInput("");
+    await refreshConversations();
+    setLoadingConversation(false);
+    return conversation;
+  };
+
+  const deleteCurrentConversation = async () => {
+    if (!window.pcApi || !conversationId || sending) return;
+    if (!window.confirm("删除这个对话及其执行日志？此操作无法撤销。")) return;
+    await window.pcApi.deleteConversation(conversationId);
+    const remaining = await refreshConversations();
+    if (remaining[0]) await loadConversation(remaining[0].id);
+    else await createNewConversation();
+  };
+
+  useEffect(() => {
+    window.pcApi?.getAiSettings()
+      .then((settings) => setService(settings.provider === "local" ? "本地规则引擎" : `${settings.name || settings.provider} · ${settings.model}`))
+      .catch(() => setService("配置读取失败"));
+    void (async () => {
+      const items = await refreshConversations();
+      if (items[0]) await loadConversation(items[0].id);
+      else await createNewConversation();
+    })();
+    return window.pcApi?.onAiStreamEvent((event: AiStreamEvent) => {
+      if (event.requestId !== requestRef.current) return;
+      if (event.type !== "text_delta") {
+        const { requestId, type, phase, logId, createdAt, ...payload } = event;
+        setLogs((current) => {
+          const next: AiExecutionLog = {
+            id: logId || `${requestId}_${type}_${createdAt || Date.now()}`,
+            requestId,
+            type,
+            phase,
+            payload,
+            createdAt: createdAt || new Date().toISOString(),
+          };
+          return current.some((item) => item.id === next.id) ? current : [...current, next];
+        });
+      }
+      if (event.type === "start") setService(`${event.provider} · ${event.model}`);
+      if (event.type === "phase" && event.message) {
+        setMessages((current) => current.map((message) =>
+          message.id === event.requestId ? { ...message, meta: event.message } : message,
+        ));
+      }
+      if (event.type === "text_delta" && event.delta) {
+        setMessages((current) => current.map((message) =>
+          message.id === event.requestId ? { ...message, text: message.text + event.delta } : message,
+        ));
+      }
+      if (event.type === "tool_call" && event.tool) {
+        const label = toolLabels[event.tool] || event.tool;
+        setMessages((current) => current.map((message) =>
+          message.id === event.requestId
+            ? { ...message, tools: [...(message.tools || []), `正在执行：${label}`] }
+            : message,
+        ));
+      }
+      if (event.type === "tool_result" && event.tool) {
+        const label = toolLabels[event.tool] || event.tool;
+        setMessages((current) => current.map((message) =>
+          message.id === event.requestId
+            ? { ...message, tools: [...(message.tools || []).filter((item) => !item.includes(label)), `已完成：${label}`] }
+            : message,
+        ));
+      }
+      if (event.type === "done") {
+        setSending(false);
+        void refreshConversations();
+      }
+      if (event.type === "error") {
+        setMessages((current) => current.map((message) =>
+          message.id === event.requestId
+            ? { ...message, text: message.text || `调用失败：${event.error || "未知错误"}`, meta: "可在实时日志中查看详细过程" }
+            : message,
+        ));
+        setSending(false);
+        void refreshConversations();
+      }
+    });
+  }, []);
+
+  const send = async (value = input) => {
+    const text = value.trim();
+    if (!text || sending) return;
+    let activeConversationId = conversationRef.current;
+    if (!activeConversationId) {
+      const created = await createNewConversation();
+      activeConversationId = created?.id || "";
+    }
+    if (!activeConversationId) return;
+    const requestId = `ai_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    requestRef.current = requestId;
+    const history = messages.filter((message) => message.text.trim()).slice(-14).map((message) => ({
+      role: message.role === "ai" ? "assistant" as const : "user" as const,
+      content: message.text,
+    }));
+    setMessages((current) => [
+      ...current,
+      { id: `user_${requestId}`, role: "user", text, createdAt: new Date().toISOString() },
+      { id: requestId, role: "ai", text: "", tools: [], createdAt: new Date().toISOString() },
+    ]);
+    setInput("");
+    setSending(true);
+    try {
+      if (!window.pcApi) throw new Error("流式 AI 仅支持桌面应用");
+      await window.pcApi.startAiStream({
+        requestId,
+        conversationId: activeConversationId,
+        messages: [...history, { role: "user", content: text }],
+      });
+    } catch (error) {
+      setMessages((current) => current.map((message) =>
+        message.id === requestId
+          ? { ...message, text: message.text || `调用失败：${error instanceof Error ? error.message : "未知错误"}` }
+          : message,
+      ));
+      setSending(false);
+    }
+  };
+
+  const stop = async () => {
+    if (requestRef.current) await window.pcApi?.cancelAiStream(requestRef.current);
+    setSending(false);
+  };
+
+  useEffect(() => {
+    if (!initialPrompt || sending || !conversationId) return;
+    void send(initialPrompt);
+    onPromptConsumed();
+  }, [initialPrompt, conversationId]);
+
+  const logTitle = (log: AiExecutionLog) => {
+    if (log.type === "phase") {
+      const phaseLabels: Record<string, string> = {
+        planning: "第一阶段：理解与规划",
+        tool_execution: "第一阶段：调用本机工具",
+        answering: "第二阶段：生成回答",
+        completed: "执行完成",
+      };
+      return phaseLabels[log.phase || ""] || "阶段更新";
+    }
+    if (log.type === "tool_call") return `调用工具：${toolLabels[String(log.payload.tool || "")] || log.payload.tool || "未知工具"}`;
+    if (log.type === "tool_result") return `工具返回：${toolLabels[String(log.payload.tool || "")] || log.payload.tool || "未知工具"}`;
+    if (log.type === "start") return "开始 AI 请求";
+    if (log.type === "usage") return "模型用量";
+    if (log.type === "done") return "流式响应结束";
+    if (log.type === "error") return "执行错误";
+    return log.type;
+  };
+
+  return (
+    <div className="assistant-layout">
+      <aside className="conversation-panel glass-card">
+        <div className="conversation-heading">
+          <div><span className="eyebrow">MEMORY</span><h3>对话记忆</h3></div>
+          <button title="新建对话" disabled={sending} onClick={() => void createNewConversation()}><Plus size={16} /></button>
+        </div>
+        <div className="conversation-list">
+          {conversations.map((conversation) => (
+            <button
+              className={conversation.id === conversationId ? "active" : ""}
+              disabled={sending}
+              key={conversation.id}
+              onClick={() => void loadConversation(conversation.id)}
+            >
+              <MessageSquareText size={14} />
+              <span><strong>{conversation.title}</strong><small>{conversation.preview || "尚无消息"} · {conversation.messageCount || 0} 条</small></span>
+            </button>
+          ))}
+        </div>
+        <button className="conversation-new" disabled={sending} onClick={() => void createNewConversation()}><Plus size={14} />新对话</button>
+      </aside>
+
+      <section className="assistant-main glass-card">
+        <div className="assistant-header">
+          <div className="ai-orb"><Bot size={22} /></div>
+          <div><h2>WenCore AI 电脑顾问</h2><p>持久记忆 · 二阶段执行 · {service}</p></div>
+          <div className="assistant-header-actions">
+            <button title="删除当前对话" disabled={sending} onClick={() => void deleteCurrentConversation()}><Trash2 size={15} /></button>
+            <button className={logsOpen ? "active" : ""} onClick={() => setLogsOpen((value) => !value)}><ScrollText size={15} />详细日志</button>
+            <span className="online-dot" />
+          </div>
+        </div>
+        <div className="chat-stream">
+          {!messages.length && !loadingConversation && (
+            <div className="assistant-welcome">
+              <Sparkles size={22} />
+              <h3>你好，我是 WenCore</h3>
+              <p>我会记住这个对话，并按需查询 {system.hostname} 的存储、硬件、软件和性能数据。</p>
+            </div>
+          )}
+          {loadingConversation && <div className="assistant-loading"><LoaderCircle className="spin" size={18} />读取对话记忆...</div>}
+          {messages.map((message) => (
+            <div className={`chat-message ${message.role}`} key={message.id}>
+              {message.role === "ai" && <div className="chat-avatar">{sending && message.id === requestRef.current ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}</div>}
+              <div>
+                {message.tools?.length ? <div className="tool-activity">{message.tools.map((tool) => <span key={tool}><Database size={12} />{tool}</span>)}</div> : null}
+                {message.role === "ai"
+                  ? <div className="markdown-body"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{message.text || (sending ? "正在分析..." : "")}</ReactMarkdown></div>
+                  : <p>{message.text}</p>}
+                {message.meta && <small>{message.meta}</small>}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="suggestion-row">{suggestions.map((item) => <button key={item} disabled={sending} onClick={() => void send(item)}>{item}</button>)}</div>
+        <div className="chat-input">
+          <input value={input} disabled={sending || loadingConversation} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => event.key === "Enter" && void send()} placeholder="询问电脑状态，也可以问普通问题..." />
+          {sending
+            ? <button className="stop-button" onClick={() => void stop()}><X size={18} /></button>
+            : <button disabled={!input.trim()} onClick={() => void send()}><ArrowUpRight size={18} /></button>}
+        </div>
+      </section>
+
+      <aside className="assistant-context">
+        <article className="glass-card">
+          <div className="context-title"><div><span className="eyebrow">LIVE TRACE</span><h3>执行过程</h3></div><button onClick={() => setLogsOpen(true)}><ScrollText size={15} /></button></div>
+          <div className="execution-stages"><span className={sending ? "active" : ""}><b>1</b>理解问题并选择工具</span><span className={sending ? "active" : ""}><b>2</b>结合结果生成回答</span></div>
+          <button className="button secondary log-open-button" onClick={() => setLogsOpen(true)}>查看实时详细日志 · {logs.length}</button>
+        </article>
+        <article className="glass-card"><span className="eyebrow">LOCAL CONTEXT</span><h3>可按需查询</h3><div className="context-list"><span><Cpu size={17} />系统与硬件摘要</span><span><HardDrive size={17} />扫描路径与大小</span><span><AppWindow size={17} />软件、启动项和游戏库</span><span><ShieldCheck size={17} />只读工具自动执行</span></div><small className="scan-memory">最近扫描：{scan.scannedAt ? new Date(scan.scannedAt).toLocaleString() : "暂无"}</small></article>
+        <article className="glass-card action-card"><Zap size={22} /><h3>隐私策略</h3><p>普通问题不附加电脑数据；只有相关问题才调用本机只读工具。</p><button className="button primary" onClick={() => onNavigate("cleanup")}>打开清理方案</button></article>
+      </aside>
+
+      {logsOpen && (
+        <aside className="ai-log-drawer">
+          <div className="log-drawer-header"><div><span className="eyebrow">EXECUTION TRACE</span><h3>实时详细日志</h3><p>规划、工具调用和二阶段回答均保存在当前对话中</p></div><button onClick={() => setLogsOpen(false)}><X size={17} /></button></div>
+          <div className="log-stream">
+            {!logs.length && <div className="log-empty"><ScrollText size={22} /><span>发送消息后，这里会实时显示 AI 执行过程</span></div>}
+            {logs.map((log) => (
+              <article className={`log-entry ${log.type} ${log.phase || ""}`} key={log.id}>
+                <div><span>{new Date(log.createdAt).toLocaleTimeString()}</span><b>{logTitle(log)}</b></div>
+                {log.payload.message ? <p>{String(log.payload.message)}</p> : null}
+                {Object.keys(log.payload).some((key) => !["type", "phase", "message"].includes(key)) && (
+                  <details>
+                    <summary>查看参数与返回数据</summary>
+                    <pre>{JSON.stringify(log.payload, null, 2)}</pre>
+                  </details>
+                )}
+              </article>
+            ))}
+          </div>
+        </aside>
+      )}
+    </div>
+  );
+}
+
+function LegacyAssistantPage({ system, scan, initialPrompt, onPromptConsumed, onNavigate }: {
   system: SystemOverview;
   scan: ScanResult;
   initialPrompt: string;
