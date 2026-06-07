@@ -1,0 +1,179 @@
+{
+  "name": "wencore-pc-analyzer",
+  "version": "0.1.1",
+  "private": false,
+  "license": "MIT",
+  "description": "WenCore intelligent PC health, storage and AI optimization assistant",
+  "author": {
+    "name": "WenCore Team",
+    "email": "wencore@users.noreply.github.com"
+  },
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k \"vite --configLoader runner --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && node scripts/start-electron.cjs --dev\"",
+    "dev:web": "vite --configLoader runner --host 127.0.0.1",
+    "icons": "node scripts/generate-icons.cjs",
+    "prebuild": "npm run icons",
+    "build": "tsc -b && vite build --configLoader runner",
+    "preview": "vite preview --configLoader runner --host 127.0.0.1",
+    "start": "node scripts/start-electron.cjs",
+    "test:ai-adapters": "node scripts/test-ai-adapters.cjs",
+    "test:core": "node scripts/test-core.cjs",
+    "test:database-location": "node scripts/test-database-location.cjs",
+    "test:electron-runtime": "node scripts/run-electron.cjs scripts/test-electron-runtime.cjs",
+    "helper:build": "dotnet publish windows-helper\\AiPcHelper.csproj -c Release -r win-x64 --self-contained false --configfile windows-helper\\NuGet.Config",
+    "test": "npm run test:core && npm run test:ai-adapters && npm run test:database-location && npm run test:electron-runtime && npm run build",
+    "dist:win": "npm run helper:build && npm run test && electron-builder --win nsis --x64",
+    "dist:mac": "npm test && electron-builder --mac --x64 --arm64",
+    "dist:linux": "npm test && electron-builder --linux --x64",
+    "dist:linux:arm64": "npm test && electron-builder --linux --arm64",
+    "dist:current": "npm test && electron-builder",
+    "test:ai-saved": "node scripts/run-electron.cjs scripts/test-saved-ai.cjs"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^4.4.1",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "recharts": "^2.15.0",
+    "rehype-sanitize": "^6.0.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "concurrently": "^9.1.2",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.15.0",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.5",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.wencore.pcanalyzer",
+    "productName": "WenCore智能电脑管家",
+    "executableName": "wencore-pc-analyzer",
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "!dist/win-unpacked*/**/*",
+      "!dist/*.exe",
+      "!dist/*.blockmap",
+      "electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "assets/wencore-icon.ico",
+      "legalTrademarks": "WenCore",
+      "extraResources": [
+        {
+          "from": "windows-helper/bin/Release/net9.0/win-x64/publish",
+          "to": "windows-helper",
+          "filter": [
+            "**/*"
+          ]
+        }
+      ],
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "WenCore-PC-Analyzer-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/wencore-icon.ico",
+      "uninstallerIcon": "assets/wencore-icon.ico",
+      "installerHeader": "assets/installer-header.bmp",
+      "installerSidebar": "assets/installer-sidebar.bmp",
+      "uninstallerSidebar": "assets/installer-sidebar.bmp",
+      "include": "build/installer.nsh",
+      "license": "LICENSE",
+      "displayLanguageSelector": true,
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ],
+      "multiLanguageInstaller": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WenCore 智能电脑管家",
+      "uninstallDisplayName": "WenCore 智能电脑管家",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "differentialPackage": true
+    },
+    "mac": {
+      "icon": "assets/wencore-icon.icns",
+      "category": "public.app-category.utilities",
+      "darkModeSupport": true,
+      "minimumSystemVersion": "11.0",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "WenCore-PC-Analyzer-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "WenCore 智能电脑管家 ${version}",
+      "iconSize": 112,
+      "window": {
+        "width": 660,
+        "height": 420
+      },
+      "contents": [
+        {
+          "x": 180,
+          "y": 205,
+          "type": "file"
+        },
+        {
+          "x": 480,
+          "y": 205,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "linux": {
+      "icon": "assets/wencore-icon-512.png",
+      "category": "Utility",
+      "synopsis": "AI PC health and storage analyzer",
+      "description": "WenCore analyzes storage, performance and local computer health with optional AI assistance.",
+      "maintainer": "WenCore Team <wencore@users.noreply.github.com>",
+      "vendor": "WenCore",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "WenCore-PC-Analyzer-${version}-linux-${arch}.${ext}"
+    }
+  }
+}
