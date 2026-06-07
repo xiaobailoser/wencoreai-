@@ -25,13 +25,18 @@ WenCore 当前以 Windows 为主要发布平台，同时提供 macOS 与 Linux �
 ## 核心功能
 
 - 实时首页：CPU、内存、磁盘容量和性能趋势自动更新。
+<img width="2540" height="1501" alt="image" src="https://github.com/user-attachments/assets/62641207-af89-414e-898f-4dfbbd4b6ad6" />
+
 - 存储分析：支持单盘、整机或指定目录扫描，展示目录热力图、分类与大文件。
+<img width="2517" height="1471" alt="image" src="https://github.com/user-attachments/assets/83b3c29e-4ae1-4d64-ad68-385cd307f9e7" />
+
 - AI 电脑顾问：Markdown、流式输出、停止生成和可见工具调用。
 - 智能上下文：普通问题不上传电脑数据，电脑问题仅按需查询最小必要信息。
 - AI 服务商：OpenAI、DeepSeek、Claude、Gemini、通义千问、豆包、Kimi、MiniMax、MiMo 和自定义兼容接口。
 - 本地数据库：保存配置、扫描快照、性能趋势、会话、工具调用和操作审计。
 - 软件、启动项、游戏库、硬件健康和重复文件检测。
 - 危险操作保护：二次确认、系统目录保护、优先回收站和审计记录。
+<img width="1537" height="1056" alt="image" src="https://github.com/user-attachments/assets/388c20bb-8039-40f4-bf23-b583e009fc40" />
 
 ## 数据库位置
 
